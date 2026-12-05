@@ -6,6 +6,8 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 import sqlite3
 import shutil
+import threading
+import urllib.request
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 import tkinter as tk
@@ -15,6 +17,7 @@ from app import MODES, create_index, export
 from indexer import PRESETS, connect, context, search
 
 PAGE_SIZE = 200
+ARCHIVE_URL = "https://codeload.github.com/flyboy-byte/portal-2/zip/cbd804efac775f8b8a2d64b8b4d8960a3a8712bb"
 
 
 class Workbench:
@@ -35,6 +38,7 @@ class Workbench:
         self.docs = tk.BooleanVar(value=True)
         self.match_case = tk.BooleanVar()
         self.building = False
+        self.cancel_download = threading.Event()
 
         root.title("Source Trail")
         root.geometry("1100x720")
@@ -42,11 +46,13 @@ class Workbench:
         shell = ttk.Frame(root, padding=16)
         shell.pack(fill="both", expand=True)
         ttk.Label(shell, text="Source Trail", font=("TkDefaultFont", 21, "bold")).pack(anchor="w")
+        ttk.Label(shell, text="Get source → build an index → search comments and code").pack(anchor="w")
 
         actions = ttk.Frame(shell)
         actions.pack(fill="x", pady=10)
         self.open_buttons = []
         for title, action in (
+            ("Download Portal source", self.download_source),
             ("Open ZIP", lambda: self.choose_source(False)),
             ("Open folder", lambda: self.choose_source(True)),
             ("Open index", self.open_index),
@@ -54,6 +60,8 @@ class Workbench:
             button = ttk.Button(actions, text=title, command=action)
             button.pack(side="left", padx=(0, 6))
             self.open_buttons.append(button)
+        self.cancel_button = ttk.Button(actions, text="Cancel download", command=self.cancel_download.set, state="disabled")
+        self.cancel_button.pack(side="left", padx=6)
         self.export_button = ttk.Button(actions, text="Export matches…", command=self.save, state="disabled")
         self.export_button.pack(side="right")
         self.save_index_button = ttk.Button(actions, text="Save index…", command=self.save_index, state="disabled")
@@ -128,6 +136,50 @@ class Workbench:
                     filedialog.askopenfilename(filetypes=[("ZIP archive", "*.zip")]))
         if selected:
             self.index_source(selected)
+
+    def download_source(self):
+        target = filedialog.asksaveasfilename(title="Save Portal source ZIP", initialfile="portal-2-source.zip",
+                                              defaultextension=".zip", filetypes=[("ZIP archive", "*.zip")])
+        if not target:
+            return
+        target = Path(target)
+        if target.exists():
+            messagebox.showerror("Choose another file", "Choose a new filename to preserve the existing file.")
+            return
+        self.cancel_download.clear()
+        self.building = True
+        for button in self.open_buttons:
+            button.configure(state="disabled")
+        self.cancel_button.configure(state="normal")
+        self.status.set("Connecting to GitHub…")
+
+        def download():
+            with TemporaryDirectory(dir=target.parent) as directory:
+                candidate = Path(directory, "download.zip")
+                request = urllib.request.Request(ARCHIVE_URL, headers={"User-Agent": "Source-Trail"})
+                with urllib.request.urlopen(request, timeout=30) as response, candidate.open("wb") as output:
+                    total = response.headers.get("Content-Length")
+                    total = int(total) if total and total.isdigit() else None
+                    size = 0
+                    while True:
+                        if self.cancel_download.is_set():
+                            raise ValueError("Download cancelled.")
+                        chunk = response.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        output.write(chunk)
+                        size += len(chunk)
+                        self.events.put(("download progress", None, (size, total)))
+                if total is not None and size != total:
+                    raise ValueError("Download ended before all bytes arrived.")
+                import zipfile
+                if not zipfile.is_zipfile(candidate):
+                    raise ValueError("Downloaded file is not a valid ZIP archive.")
+                import os
+                os.link(candidate, target)
+            return target
+
+        self.submit("download", download)
 
     def index_source(self, source):
         name = Path(source).name
@@ -311,12 +363,20 @@ class Workbench:
             if kind == "progress":
                 self.status.set(f"Indexed {future:,} files…")
                 continue
+            if kind == "download progress":
+                size, total = future
+                progress = f"Downloading {size / 1024**2:.0f} MiB"
+                if total:
+                    progress += f" of {total / 1024**2:.0f} MiB"
+                self.status.set(progress + "…")
+                continue
             if kind == "search" and generation != self.generation:
                 continue
-            if kind == "index":
+            if kind in ("index", "download"):
                 self.building = False
                 for button in self.open_buttons:
                     button.configure(state="normal")
+                self.cancel_button.configure(state="disabled")
             try:
                 result = future.result()
             except Exception as error:
@@ -325,6 +385,8 @@ class Workbench:
                 continue
             if kind == "index":
                 self.load_index(result)
+            elif kind == "download":
+                self.index_source(result)
             elif kind == "search":
                 self.render(result)
             else:
