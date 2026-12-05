@@ -5,6 +5,7 @@ from itertools import islice
 from pathlib import Path
 from queue import Empty, SimpleQueue
 import sqlite3
+import shutil
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 import tkinter as tk
@@ -55,6 +56,8 @@ class Workbench:
             self.open_buttons.append(button)
         self.export_button = ttk.Button(actions, text="Export matches…", command=self.save, state="disabled")
         self.export_button.pack(side="right")
+        self.save_index_button = ttk.Button(actions, text="Save index…", command=self.save_index, state="disabled")
+        self.save_index_button.pack(side="right", padx=6)
         ttk.Label(shell, textvariable=self.inventory, wraplength=710).pack(anchor="w")
 
         filters = ttk.Frame(shell)
@@ -70,6 +73,12 @@ class Workbench:
             widget.pack(side="left", padx=(0, 9), fill="x", expand=label == "Search")
         ttk.Checkbutton(filters, text="Docs", variable=self.docs).pack(side="left")
         ttk.Checkbutton(filters, text="Match case", variable=self.match_case).pack(side="left")
+
+        navigation = ttk.Frame(shell)
+        navigation.pack(fill="x", pady=(0, 6))
+        ttk.Button(navigation, text="Search selected text", command=self.search_selected).pack(side="left")
+        ttk.Button(navigation, text="Filter to selected file", command=self.filter_file).pack(side="left", padx=6)
+        ttk.Button(navigation, text="Clear filters", command=self.clear_filters).pack(side="left")
 
         presets = ttk.Frame(shell)
         presets.pack(fill="x", pady=(0, 8))
@@ -159,7 +168,48 @@ class Workbench:
             f' · {metadata.get("comments", 0)} comments' + (f" · Skipped {skipped}" if skipped else "")
         )
         self.export_button.configure(state="normal")
+        self.save_index_button.configure(state="normal")
         self.schedule()
+
+    def save_index(self):
+        selected = filedialog.asksaveasfilename(defaultextension=".sqlite", filetypes=[("SQLite index", "*.sqlite")])
+        if not selected:
+            return
+        target = Path(selected)
+        source = self.database
+        if target.resolve() == source.resolve():
+            messagebox.showerror("Could not save index", "Choose a different path from the open index.")
+            return
+
+        def copy_index():
+            with TemporaryDirectory(dir=target.parent) as directory:
+                candidate = Path(directory, "index.sqlite")
+                shutil.copyfile(source, candidate)
+                candidate.replace(target)
+            return target.name
+
+        self.submit("save index", copy_index)
+
+    def search_selected(self):
+        try:
+            value = self.preview.get("sel.first", "sel.last").strip()
+        except tk.TclError:
+            self.status.set("Select text in the source preview first.")
+            return
+        if value:
+            self.mode.set("Source")
+            self.query.set(value)
+
+    def filter_file(self):
+        selected = self.table.selection()
+        if not selected:
+            self.status.set("Select a result first.")
+            return
+        self.path.set(self.rows[int(selected[0])]["path"])
+
+    def clear_filters(self):
+        self.query.set("")
+        self.path.set("")
 
     def preset(self, term):
         self.mode.set("Source")
@@ -190,6 +240,8 @@ class Workbench:
         generation, database, filters, offset = self.generation, self.database, self.filters(), self.offset
         self.previous.configure(state="disabled")
         self.next.configure(state="disabled")
+        if not self.building:
+            self.status.set("Searching…")
 
         def run():
             with closing(connect(database)) as db:

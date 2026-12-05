@@ -10,7 +10,7 @@ This tool supports exploration of an unfamiliar source tree. Search hits are lea
 
 The app files are currently at the repository root on this branch. Launch the desktop app with `python3 app.py`. It requires Python 3 and Tkinter.
 
-Build and query a local index:
+In the desktop app, use **Save index** to keep an index for later. Select text in the source preview and choose **Search selected text** to find related lines. Select a result and choose **Filter to selected file** to narrow the results.\n\nBuild and query a local index:
 
 ```sh
 python3 app.py scan /path/to/source.zip portal.sqlite
