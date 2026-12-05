@@ -1,40 +1,35 @@
-# Source Trail
+<img width="791" height="253" alt="splash" src="https://github.com/user-attachments/assets/33e4060b-9795-43ff-a31e-c2834a750371" />
+  
+# Portal 2 Source
 
-Source Trail indexes C/C++ and selected Source engine files from a ZIP or folder. The desktop app and CLI share a local SQLite index. The scanner reads source as text and never builds or executes archive contents.
+An archival mirror of the leaked Portal 2 / Source engine development tree. This archive contains 16,768 files, approximately 2.43 GB uncompressed.
 
-## Desktop
+## What's in here
 
-Run `python3 app.py` with Python 3.10 or newer and Tk available. On Debian or Ubuntu, Tk is provided by `python3-tk`. Open a ZIP, source folder, or index created by the CLI.
+- Portal and Portal 2 client, server, and shared gameplay code under `game/`.
+- Source engine components, including rendering, networking, audio, particles, and scripting.
+- Hammer editor source, Valve Project Creator (VPC) scripts, development tools, and precompiled libraries.
+- Code directories for some other projects, including `ep3`, `sob`, `cstrike2`, `dota`, `infested`, and `swarm`.
 
-- **Comments** searches extracted comments. Clear **Docs** to hide documentation comments.
-- **Source** searches full source lines, including identifiers, strings, and comments. Select a hit to read its surrounding lines.
-- **Files** searches paths and shows file sizes and line counts.
-- **Craft Anything / F-Stop leads** populate Source search with candidate terms. A match is a text reference. Record the implementation and runtime evidence before drawing conclusions about a feature.
-- **Export matches** writes all current matches as CSV or JSON Lines, including results on later pages. CSV protects leading spreadsheet formula characters. Choose JSON Lines to preserve text exactly.
+The presence of another project's directory does not establish that its complete source is included. This snapshot has not been built or verified as complete by this repository's maintainer.
 
-Desktop scans use a temporary index. Use the CLI if you want an index you can reopen later.
+## Where this came from
 
-## Terminal and CI
+I found the link floating around on a [Reddit post by u/D4rkNFS on r/Portal](https://www.reddit.com/r/Portal/comments/1y95i9j/portal_2_source_code_leak/) and the comments claim that someone joined a Discord server and shared a GoFile link to an archive named `portal2_src`. Gabe Follower, a well known fella posted [about the leak to Twitter](https://x.com/gabefollower/status/2127367988990919013) including screenshots which adds to the credibility of the claim. I have personally verified that the details of the screenshots (file sizes and contents) match this repo 1 to 1.
+
+While we may likely not know 100% that this is 100% legit, the evidence is strong enough to warrant archiving it here for posterity.
+
+## Grab a copy yourself
+
+One of the libraries is stored with [Git LFS](https://git-lfs.com/) due to its large size. With Git LFS installed:
 
 ```sh
-python3 app.py scan /path/to/source.zip portal.sqlite
-python3 app.py search portal.sqlite 'craft anything'
-python3 app.py search portal.sqlite 'camera' --mode source --path game --format csv > camera.csv
-python3 app.py search portal.sqlite '' --mode files > inventory.jsonl
-python3 -m unittest -v
+git lfs install
+git clone https://github.com/3kh0/portal-2.git
 ```
 
-The scan command accepts an extracted directory as well. It creates a new database and prints a JSON inventory with skip counts. Search accepts literal terms and ignores case unless you pass `--match-case`. Exit status is nonzero on input or indexing errors. The workflow at `.github/workflows/check.yml` runs fixture checks when this project is at the repository root. A CI job with access to a source archive can use the same scan and search commands. An index contains source text, so keep it within the same access boundary as the input.
+You can also use the [GitHub download ZIP](https://github.com/3kh0/portal-2/archive/refs/heads/main.zip) function to grab a copy.
 
-## Investigating engine behavior
+## Legal
 
-1. Record the source revision and the build or executable version you are observing. Keep the input or fixture that reproduces the behavior.
-2. Search for several spellings and related identifiers. Record file and line locations, then follow declarations and references using Source search.
-3. Write down a prediction before testing it. Run a baseline and a variant that changes one input. Record both observations with the inputs, reproduction steps, and environment.
-4. Compare observations with the prediction. Keep source references and runtime observations in the evidence record so another run can confirm or challenge the proposed behavior.
-
-Source search is literal. It neither resolves call targets nor measures runtime behavior. Comment extraction is lexical and targets C/C++ syntax. Unusual preprocessing such as a comment delimiter split across physical lines can be missed. Scans use a 12 MiB per-file limit and a 2 GiB eligible input limit. ZIPs are read entry by entry and do not need to be extracted.
-
-## Audit coverage
-
-The regression checks cover archive and folder parity, inline and multiline comments, raw strings, physical line numbers, path and source search, CSV formula escaping, and cleanup after a failed scan.
+Original code and assets belong to Valve and their respective authors. This is an unofficial archive for educational purposes only. Any existing copyright and license notices are included.
