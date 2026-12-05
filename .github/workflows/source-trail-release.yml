@@ -46,6 +46,7 @@ jobs:
       - name: Package downloads
         run: |
           cd packages
+          chmod +x SourceTrail-Linux/SourceTrail SourceTrail-macOS/SourceTrail
           for dir in SourceTrail-*; do
             (cd "$dir" && zip -qr "../$dir.zip" .)
           done
