@@ -34,9 +34,12 @@ jobs:
           python-version: '3.12'
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb xauth xdotool
+      - run: python -m pip install pyinstaller certifi
       - run: python -m unittest -v
-      - run: python -m pip install pyinstaller
-      - run: python -m PyInstaller --noconfirm --clean --windowed --onedir --name SourceTrail app.py
+      - run: python -m PyInstaller --noconfirm --clean --windowed --onedir --collect-data certifi --name SourceTrail app.py
+      - name: Verify HTTPS in the packaged Linux downloader
+        if: runner.os == 'Linux'
+        run: timeout 45s dist/SourceTrail/SourceTrail check-download
       - name: Smoke-test the packaged Linux GUI
         if: runner.os == 'Linux'
         shell: bash
