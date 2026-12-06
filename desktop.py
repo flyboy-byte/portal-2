@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from app import MODES, create_index, export
-from browser_preview import write_preview
+from source_handoff import open_target
 from indexer import PRESETS, connect, context, search
 from source_download import ARCHIVE_URL, open_source_archive
 
@@ -34,6 +34,8 @@ class Workbench(QMainWindow):
         self.directory, self.pool = directory, pool
         self.events = SimpleQueue()
         self.database = None
+        self.source_folder = None
+        self.source_snapshots = {}
         self.generation = self.offset = 0
         self.pending_future = None
         self.rows = []
@@ -139,10 +141,11 @@ class Workbench(QMainWindow):
         detail_row = QHBoxLayout()
         self.location = QLabel("Source context")
         self.location.setTextFormat(Qt.TextFormat.PlainText)
+        self.location.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         detail_row.addWidget(self.location, 1)
         self.button(detail_row, "Search selection", self.search_selected)
         self.button(detail_row, "Filter to file", self.filter_file)
-        self.browser_button = self.button(detail_row, "Open result in browser", self.open_result, enabled=False)
+        self.file_button = self.button(detail_row, "Open source file", self.open_result, enabled=False)
         preview_layout.addLayout(detail_row)
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
@@ -254,12 +257,14 @@ class Workbench(QMainWindow):
 
     def index_source(self, source):
         database = Path(self.directory, f"{uuid4().hex}.sqlite")
+        source = source.resolve()
+        folder = source if source.is_dir() else None
         self.busy(True)
         self.status.setText(f"Indexing {source.name}…")
 
         def index():
             create_index(source, database, lambda count: self.events.put(("index progress", None, count)))
-            return database
+            return database, folder
 
         self.submit("index", index)
 
@@ -268,7 +273,7 @@ class Workbench(QMainWindow):
         if selected:
             self.load_index(Path(selected))
 
-    def load_index(self, database):
+    def load_index(self, database, folder=None):
         try:
             with closing(connect(database)) as db:
                 metadata = dict(db.execute("SELECT key, value FROM metadata"))
@@ -279,6 +284,7 @@ class Workbench(QMainWindow):
         self.rows = []
         self.preview.clear()
         self.database = database
+        self.source_folder = folder
         self.inventory.setText(
             f'{Path(metadata.get("input", database)).name}  ·  {metadata.get("indexed_files", 0)} source files'
             f'  ·  {metadata.get("comments", 0)} comments'
@@ -388,7 +394,7 @@ class Workbench(QMainWindow):
 
     def show_context(self):
         row = self.selected()
-        self.browser_button.setEnabled(row is not None)
+        self.file_button.setEnabled(row is not None)
         if not row:
             self.location.setText("Source context")
             self.preview.clear()
@@ -407,12 +413,13 @@ class Workbench(QMainWindow):
         if not row:
             return
         try:
-            with closing(connect(self.database)) as db:
-                excerpt = context(db, row["path"], row["line"] or 1, radius=20)
-            uri = write_preview(self.directory, row, excerpt)
-            if not QDesktopServices.openUrl(QUrl(uri)):
-                raise OSError("Could not open your default browser.")
-        except (OSError, sqlite3.Error) as error:
+            target, copied = open_target(self.database, row["path"], self.source_folder,
+                                         self.directory, self.source_snapshots)
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(target))):
+                raise OSError("Could not hand the file to the default app. Check its file association.")
+            kind = "Indexed copy" if copied else "Source file"
+            self.status.setText(f'{kind} handed off · line {row["line"] or 1}')
+        except (OSError, ValueError, sqlite3.Error) as error:
             QMessageBox.warning(self, "Source Trail", str(error))
 
     def save(self):
@@ -469,7 +476,7 @@ class Workbench(QMainWindow):
                     QMessageBox.warning(self, "Source Trail", str(error))
                 continue
             if kind == "index":
-                self.load_index(result)
+                self.load_index(*result)
             elif kind == "download":
                 self.index_source(result)
             elif kind == "search":

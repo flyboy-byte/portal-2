@@ -1,13 +1,13 @@
 # Source Trail
 
 Source Trail searches a ZIP, folder, or saved index without executing the indexed code.
-Download the Linux or Windows ZIP from [GitHub releases](https://github.com/flyboy-byte/portal-2/releases/latest), extract the entire archive, and run SourceTrail.
+Download the Linux or Windows ZIP from [GitHub releases](https://github.com/flyboy-byte/portal-2/releases/latest), extract the entire archive, and run SourceTrail. On Linux, use `unzip` or an archive manager that preserves symbolic links. Keep the GUI and MCP folders together; the Linux builds share runtime files.
 
 ## Start browsing
 
 - Open a folder or ZIP. **Download source** downloads the pinned Portal archive and indexes it. **Download in browser** sends that link to your default browser; open the saved ZIP in Source Trail afterward.
 - Use **Browse comments** to jump into hacks, FIXMEs, TODOs, or offhand remarks. These are literal keyword presets, not classifications. Narrow results with **Path contains** and select a match to read the code around it.
-- **Open result in browser** opens a temporary, local HTML preview of the selected match and surrounding lines. It does not upload the code or run scripts. Leave Source Trail open if you need to reload the preview.
+- **Open source file** (or double-click a result) hands the whole file to the OS app associated with its file type. For a folder you opened, it uses the original if it is still there. For a ZIP or saved index, it writes a temporary plain-text copy with the original extension. Leave Source Trail open while using a temporary copy. The path and line are shown above the preview; opening the default app does not jump to that line.
 
 ## Connect an MCP client
 
