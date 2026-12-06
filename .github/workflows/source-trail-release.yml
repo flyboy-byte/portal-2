@@ -35,7 +35,9 @@ jobs:
         with:
           python-version: '3.12'
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y xvfb xauth xdotool libxcb-cursor0 libegl1 libgl1
+        run: >-
+          sudo apt-get update && sudo apt-get install -y xvfb xauth xdotool libegl1 libgl1 libxcb-cursor0
+          libxcb-keysyms1 libxcb-shape0 libxcb-icccm4 libxcb-xkb1 libxkbcommon-x11-0
       - run: python -m pip install pyinstaller certifi -r requirements-mcp.txt -r requirements-desktop.txt
       - run: python -m unittest -v
       - run: python -m PyInstaller --noconfirm --clean --windowed --onedir --collect-data certifi --copy-metadata PySide6-Essentials --copy-metadata shiboken6 --name SourceTrail app.py
