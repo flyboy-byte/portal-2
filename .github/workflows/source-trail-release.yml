@@ -91,11 +91,13 @@ jobs:
           done
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: source-trail-v0.1.0
+          tag_name: source-trail-v0.1.1
           target_commitish: ${{ github.sha }}
-          name: Source Trail 0.1.0
+          name: Source Trail 0.1.1
           body: |
-            Search and explore source files and comments using the desktop application.
+            - Fix HTTPS certificate verification in the packaged source downloader without disabling validation.
+            - Build Linux packages against the Ubuntu 24.04 baseline and verify the packaged GUI launches in CI.
+
             Download the archive for your platform, extract it, and run SourceTrail.
             The desktop can download the Portal source archive or index an existing ZIP or directory.
             The app uses lexical searches and results should be checked against source context.
