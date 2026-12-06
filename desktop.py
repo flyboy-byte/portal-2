@@ -7,7 +7,6 @@ from queue import Empty, SimpleQueue
 import sqlite3
 import shutil
 import threading
-import urllib.request
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 import tkinter as tk
@@ -15,9 +14,9 @@ from tkinter import filedialog, messagebox, ttk
 
 from app import MODES, create_index, export
 from indexer import PRESETS, connect, context, search
+from source_download import open_source_archive
 
 PAGE_SIZE = 200
-ARCHIVE_URL = "https://codeload.github.com/flyboy-byte/portal-2/zip/cbd804efac775f8b8a2d64b8b4d8960a3a8712bb"
 
 
 class Workbench:
@@ -156,8 +155,7 @@ class Workbench:
         def download():
             with TemporaryDirectory(dir=target.parent) as directory:
                 candidate = Path(directory, "download.zip")
-                request = urllib.request.Request(ARCHIVE_URL, headers={"User-Agent": "Source-Trail"})
-                with urllib.request.urlopen(request, timeout=30) as response, candidate.open("wb") as output:
+                with open_source_archive() as response, candidate.open("wb") as output:
                     total = response.headers.get("Content-Length")
                     total = int(total) if total and total.isdigit() else None
                     size = 0

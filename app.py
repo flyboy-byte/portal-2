@@ -61,6 +61,7 @@ def main():
     find.add_argument("--format", choices=("csv", "jsonl"), default="jsonl")
     find.add_argument("--no-docs", action="store_true")
     find.add_argument("--match-case", action="store_true")
+    commands.add_parser("check-download", help="Verify the source ZIP HTTPS connection without downloading")
     args = parser.parse_args()
     try:
         if args.command == "scan":
@@ -71,6 +72,10 @@ def main():
             with closing(connect(args.database)) as db:
                 export(search(db, args.mode.title(), args.query, args.path, not args.no_docs, args.match_case),
                        sys.stdout, args.format)
+        elif args.command == "check-download":
+            from source_download import open_source_archive
+            with open_source_archive(method="HEAD"):
+                pass
         else:
             from desktop import launch
             launch()
