@@ -7,6 +7,10 @@ on:
     paths:
       - '.github/workflows/source-trail-release.yml'
       - '**.py'
+      - 'requirements-mcp.txt'
+      - 'requirements-desktop.txt'
+      - 'SOURCE-TRAIL.md'
+      - 'LICENSES/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,8 +23,6 @@ jobs:
         include:
           - os: windows-latest
             artifact: SourceTrail-Windows
-          - os: macos-latest
-            artifact: SourceTrail-macOS
           # Pin the Linux ABI baseline; newer runners bundle newer Tcl/glibc dependencies.
           - os: ubuntu-24.04
             artifact: SourceTrail-Linux
@@ -33,10 +35,24 @@ jobs:
         with:
           python-version: '3.12'
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb xauth xdotool
-      - run: python -m pip install pyinstaller certifi
+        run: >-
+          sudo apt-get update && sudo apt-get install -y xvfb xauth xdotool libegl1 libgl1 libxcb-cursor0
+          libxcb-keysyms1 libxcb-shape0 libxcb-icccm4 libxcb-xkb1 libxkbcommon-x11-0
+      - run: python -m pip install pyinstaller certifi -r requirements-mcp.txt -r requirements-desktop.txt
       - run: python -m unittest -v
-      - run: python -m PyInstaller --noconfirm --clean --windowed --onedir --collect-data certifi --name SourceTrail app.py
+      - run: python -m PyInstaller --noconfirm --clean --windowed --onedir --collect-data certifi --copy-metadata PySide6-Essentials --copy-metadata shiboken6 --name SourceTrail app.py
+      - name: Build and check the packaged MCP server
+        shell: bash
+        run: |
+          python -m PyInstaller --noconfirm --clean --console --onedir --copy-metadata mcp --name SourceTrail-MCP source_trail_mcp.py
+          python -c "import shutil; shutil.move('dist/SourceTrail-MCP', 'dist/SourceTrail/MCP'); shutil.copyfile('SOURCE-TRAIL.md', 'dist/SourceTrail/SOURCE-TRAIL.md'); shutil.copytree('LICENSES', 'dist/SourceTrail/LICENSES')"
+          exe=SourceTrail-MCP
+          if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
+          python mcp_smoke.py --bin "$PWD/dist/SourceTrail/MCP/$exe"
+      - name: Verify comment browsing, browser preview, and progress
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python desktop_smoke.py
       - name: Verify HTTPS in the packaged Linux downloader
         if: runner.os == 'Linux'
         run: timeout 45s dist/SourceTrail/SourceTrail check-download
@@ -85,22 +101,22 @@ jobs:
       - name: Package downloads
         run: |
           cd packages
-          chmod +x SourceTrail-Linux/SourceTrail SourceTrail-macOS/SourceTrail
+          chmod +x SourceTrail-Linux/SourceTrail SourceTrail-Linux/MCP/SourceTrail-MCP
           for dir in SourceTrail-*; do
             (cd "$dir" && zip -qr "../$dir.zip" .)
           done
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: source-trail-v0.1.1
+          tag_name: source-trail-v0.1.2
           target_commitish: ${{ github.sha }}
-          name: Source Trail 0.1.1
+          name: Source Trail 0.1.2
           body: |
-            - Fix HTTPS certificate verification in the packaged source downloader without disabling validation.
-            - Build Linux packages against the Ubuntu 24.04 baseline and verify the packaged GUI launches in CI.
+            - Replace the old Tkinter window with a Qt desktop interface.
+            - Browse comments with one-click presets and open a match in your default browser.
+            - Download in your browser or see transfer progress inside the app.
+            - Connect a local MCP client to one saved index for read-only search and context.
+            - New builds are available for Linux and Windows. The previous macOS build stays on the 0.1.1 release.
 
-            Download the archive for your platform, extract it, and run SourceTrail.
-            The desktop can download the Portal source archive or index an existing ZIP or directory.
-            The app uses lexical searches and results should be checked against source context.
-            macOS and Windows binaries are unsigned and may prompt for confirmation.
+            Extract the complete ZIP and run SourceTrail. See SOURCE-TRAIL.md in the package for MCP setup.
           files: packages/*.zip
           fail_on_unmatched_files: true

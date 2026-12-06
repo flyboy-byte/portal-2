@@ -1,163 +1,236 @@
-"""Native desktop interface for Source Trail."""
+"""Qt desktop interface for Source Trail."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from itertools import islice
+import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
-import sqlite3
 import shutil
-import threading
+import sqlite3
 from tempfile import TemporaryDirectory
+import threading
 from uuid import uuid4
-import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+import zipfile
+
+from PySide6.QtCore import QTimer, QUrl, Qt
+from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
+    QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+    QSplitter, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
+)
 
 from app import MODES, create_index, export
+from browser_preview import write_preview
 from indexer import PRESETS, connect, context, search
-from source_download import open_source_archive
+from source_download import ARCHIVE_URL, open_source_archive
 
 PAGE_SIZE = 200
 
 
-class Workbench:
-    def __init__(self, root, directory, pool):
-        self.root, self.directory, self.pool = root, directory, pool
+class Workbench(QMainWindow):
+    def __init__(self, directory, pool):
+        super().__init__()
+        self.directory, self.pool = directory, pool
         self.events = SimpleQueue()
         self.database = None
-        self.generation = 0
-        self.pending = None
+        self.generation = self.offset = 0
         self.pending_future = None
-        self.offset = 0
         self.rows = []
-        self.status = tk.StringVar(value="Open a source folder, ZIP archive, or existing index.")
-        self.inventory = tk.StringVar()
-        self.mode = tk.StringVar(value="Comments")
-        self.query = tk.StringVar()
-        self.path = tk.StringVar()
-        self.docs = tk.BooleanVar(value=True)
-        self.match_case = tk.BooleanVar()
         self.building = False
         self.cancel_download = threading.Event()
+        self.setWindowTitle("Source Trail")
+        self.resize(1120, 760)
+        self.setMinimumSize(780, 520)
 
-        root.title("Source Trail")
-        root.geometry("1100x720")
-        root.minsize(740, 490)
-        shell = ttk.Frame(root, padding=16)
-        shell.pack(fill="both", expand=True)
-        ttk.Label(shell, text="Source Trail", font=("TkDefaultFont", 21, "bold")).pack(anchor="w")
-        ttk.Label(shell, text="Get source → build an index → search comments and code").pack(anchor="w")
+        shell = QWidget()
+        self.setCentralWidget(shell)
+        layout = QVBoxLayout(shell)
+        layout.setContentsMargins(22, 18, 22, 14)
+        layout.setSpacing(11)
+        title = QLabel("Source Trail")
+        font = QFont(title.font())
+        font.setPointSize(font.pointSize() + 9)
+        font.setBold(True)
+        title.setFont(font)
+        layout.addWidget(title)
+        self.inventory = QLabel("Find developer comments and read the code around them.")
+        self.inventory.setTextFormat(Qt.TextFormat.PlainText)
+        self.inventory.setWordWrap(True)
+        layout.addWidget(self.inventory)
 
-        actions = ttk.Frame(shell)
-        actions.pack(fill="x", pady=10)
+        sources = QHBoxLayout()
         self.open_buttons = []
-        for title, action in (
-            ("Download Portal source", self.download_source),
-            ("Open ZIP", lambda: self.choose_source(False)),
-            ("Open folder", lambda: self.choose_source(True)),
-            ("Open index", self.open_index),
+        for text, action in (
+            ("Open ZIP…", lambda: self.choose_source(False)), ("Open folder…", lambda: self.choose_source(True)),
+            ("Open index…", self.open_index), ("Download source…", self.download_source),
         ):
-            button = ttk.Button(actions, text=title, command=action)
-            button.pack(side="left", padx=(0, 6))
-            self.open_buttons.append(button)
-        self.cancel_button = ttk.Button(actions, text="Cancel download", command=self.cancel_download.set, state="disabled")
-        self.cancel_button.pack(side="left", padx=6)
-        self.export_button = ttk.Button(actions, text="Export matches…", command=self.save, state="disabled")
-        self.export_button.pack(side="right")
-        self.save_index_button = ttk.Button(actions, text="Save index…", command=self.save_index, state="disabled")
-        self.save_index_button.pack(side="right", padx=6)
-        ttk.Label(shell, textvariable=self.inventory, wraplength=710).pack(anchor="w")
+            self.open_buttons.append(self.button(sources, text, action))
+        self.button(sources, "Download in browser", self.browser_download)
+        sources.addStretch()
+        index_menu = QMenu(self)
+        self.save_index_action = index_menu.addAction("Save index…", self.save_index)
+        self.export_action = index_menu.addAction("Export matches…", self.save)
+        for action in (self.save_index_action, self.export_action):
+            action.setEnabled(False)
+        index_button = QToolButton()
+        index_button.setText("Index")
+        index_button.setMenu(index_menu)
+        index_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        sources.addWidget(index_button)
+        layout.addLayout(sources)
 
-        filters = ttk.Frame(shell)
-        filters.pack(fill="x", pady=10)
-        for label, variable, width in (("View", self.mode, 11), ("Search", self.query, 30),
-                                        ("Path contains", self.path, 22)):
-            ttk.Label(filters, text=label).pack(side="left", padx=(0, 5))
-            if label == "View":
-                widget = ttk.Combobox(filters, textvariable=variable, values=MODES,
-                                      width=width, state="readonly")
-            else:
-                widget = ttk.Entry(filters, textvariable=variable, width=width)
-            widget.pack(side="left", padx=(0, 9), fill="x", expand=label == "Search")
-        ttk.Checkbutton(filters, text="Docs", variable=self.docs).pack(side="left")
-        ttk.Checkbutton(filters, text="Match case", variable=self.match_case).pack(side="left")
-
-        navigation = ttk.Frame(shell)
-        navigation.pack(fill="x", pady=(0, 6))
-        ttk.Button(navigation, text="Search selected text", command=self.search_selected).pack(side="left")
-        ttk.Button(navigation, text="Filter to selected file", command=self.filter_file).pack(side="left", padx=6)
-        ttk.Button(navigation, text="Clear filters", command=self.clear_filters).pack(side="left")
-
-        presets = ttk.Frame(shell)
-        presets.pack(fill="x", pady=(0, 8))
-        ttk.Label(presets, text="Craft Anything / F-Stop leads").pack(side="left", padx=(0, 9))
+        browse = QHBoxLayout()
+        browse.addWidget(QLabel("Browse comments"))
+        for text, term in (("All", ""), ("Hacks", "hack"), ("FIXMEs", "FIXME"),
+                           ("TODOs", "TODO"), ("Offhand remarks", "ugh")):
+            self.button(browse, text, lambda checked=False, value=term: self.comments(value))
+        browse.addStretch()
+        leads = QMenu(self)
         for term in PRESETS:
-            ttk.Button(presets, text=term, command=lambda value=term: self.preset(value)).pack(
-                side="left", padx=(0, 3)
-            )
+            leads.addAction(term, lambda checked=False, value=term: self.preset(value))
+        lead_button = QToolButton()
+        lead_button.setText("F-Stop leads")
+        lead_button.setMenu(leads)
+        lead_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        browse.addWidget(lead_button)
+        layout.addLayout(browse)
 
-        panes = ttk.Panedwindow(shell, orient="vertical")
-        panes.pack(fill="both", expand=True)
-        results = ttk.Frame(panes)
-        panes.add(results, weight=3)
-        self.table = ttk.Treeview(results, columns=("path", "line", "kind", "text"),
-                                  show="headings", selectmode="browse")
-        for name, width in (("path", 300), ("line", 55), ("kind", 95), ("text", 450)):
-            self.table.heading(name, text=name.title())
-            self.table.column(name, width=width, stretch=name in ("path", "text"))
-        self.table.pack(side="left", fill="both", expand=True)
-        scrollbar = ttk.Scrollbar(results, command=self.table.yview)
-        scrollbar.pack(side="right", fill="y")
-        self.table.configure(yscrollcommand=scrollbar.set)
-        self.table.bind("<<TreeviewSelect>>", self.show_context)
-        self.preview = tk.Text(panes, height=10, wrap="none", state="disabled",
-                               font="TkFixedFont", padx=8, pady=8)
-        panes.add(self.preview, weight=2)
+        filters = QHBoxLayout()
+        self.mode = QComboBox()
+        self.mode.addItems(MODES)
+        self.mode.setAccessibleName("Search mode")
+        self.query = QLineEdit(placeholderText="Search comments, code, or filenames")
+        self.query.setAccessibleName("Search")
+        self.query.setClearButtonEnabled(True)
+        self.path = QLineEdit(placeholderText="Path contains…")
+        self.path.setAccessibleName("Path filter")
+        self.path.setClearButtonEnabled(True)
+        self.docs = QCheckBox("Include docs")
+        self.docs.setChecked(True)
+        self.match_case = QCheckBox("Match case")
+        filters.addWidget(self.mode)
+        filters.addWidget(self.query, 3)
+        filters.addWidget(self.path, 2)
+        filters.addWidget(self.docs)
+        filters.addWidget(self.match_case)
+        layout.addLayout(filters)
 
-        footer = ttk.Frame(shell)
-        footer.pack(fill="x", pady=(8, 0))
-        self.previous = ttk.Button(footer, text="Previous", command=lambda: self.page(-1), state="disabled")
-        self.next = ttk.Button(footer, text="Next", command=lambda: self.page(1), state="disabled")
-        self.previous.pack(side="left")
-        self.next.pack(side="left", padx=5)
-        ttk.Label(footer, textvariable=self.status).pack(side="left", padx=5)
-        for variable in (self.query, self.path, self.mode, self.docs, self.match_case):
-            variable.trace_add("write", self.schedule)
-        root.after(50, self.poll)
+        panes = QSplitter(Qt.Orientation.Vertical)
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(("File", "Line", "Type", "Match"))
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setAlternatingRowColors(True)
+        self.table.setWordWrap(False)
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        for column, width in enumerate((285, 65, 105)):
+            self.table.setColumnWidth(column, width)
+        self.table.itemSelectionChanged.connect(self.show_context)
+        self.table.cellDoubleClicked.connect(self.open_result)
+        panes.addWidget(self.table)
+
+        details = QWidget()
+        preview_layout = QVBoxLayout(details)
+        preview_layout.setContentsMargins(0, 8, 0, 0)
+        detail_row = QHBoxLayout()
+        self.location = QLabel("Source context")
+        self.location.setTextFormat(Qt.TextFormat.PlainText)
+        detail_row.addWidget(self.location, 1)
+        self.button(detail_row, "Search selection", self.search_selected)
+        self.button(detail_row, "Filter to file", self.filter_file)
+        self.browser_button = self.button(detail_row, "Open result in browser", self.open_result, enabled=False)
+        preview_layout.addLayout(detail_row)
+        self.preview = QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        self.preview.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.preview.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.preview.setPlaceholderText("Pick a match to see the surrounding source.")
+        preview_layout.addWidget(self.preview)
+        panes.addWidget(details)
+        panes.setStretchFactor(0, 3)
+        panes.setStretchFactor(1, 2)
+        layout.addWidget(panes, 1)
+
+        footer = QHBoxLayout()
+        self.previous = self.button(footer, "Previous", lambda: self.page(-1), enabled=False)
+        self.next = self.button(footer, "Next", lambda: self.page(1), enabled=False)
+        self.status = QLabel("Open a folder, ZIP, or existing index to get started.")
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        footer.addWidget(self.status, 1)
+        self.download_bar = QProgressBar()
+        self.download_bar.setFixedWidth(150)
+        self.download_bar.hide()
+        footer.addWidget(self.download_bar)
+        self.cancel_button = self.button(footer, "Cancel download", self.cancel_download.set)
+        self.cancel_button.hide()
+        layout.addLayout(footer)
+
+        self.search_timer = QTimer(self, interval=220, singleShot=True)
+        self.search_timer.timeout.connect(self.refresh)
+        for signal in (self.query.textChanged, self.path.textChanged, self.mode.currentTextChanged,
+                       self.docs.toggled, self.match_case.toggled):
+            signal.connect(self.schedule)
+        self.event_timer = QTimer(self, interval=70)
+        self.event_timer.timeout.connect(self.poll)
+        self.event_timer.start()
+
+    @staticmethod
+    def button(layout, label, handler, enabled=True):
+        button = QPushButton(label)
+        button.setEnabled(enabled)
+        button.clicked.connect(handler)
+        layout.addWidget(button)
+        return button
 
     def submit(self, kind, operation, generation=None):
         future = self.pool.submit(operation)
         if kind == "search":
             self.pending_future = future
-        future.add_done_callback(lambda done: self.events.put((kind, generation, done)))
+        future.add_done_callback(lambda value: self.events.put((kind, generation, value)))
 
     def choose_source(self, folder):
-        selected = (filedialog.askdirectory() if folder else
-                    filedialog.askopenfilename(filetypes=[("ZIP archive", "*.zip")]))
+        selected = (QFileDialog.getExistingDirectory(self, "Open source folder") if folder else
+                    QFileDialog.getOpenFileName(self, "Open source ZIP", filter="ZIP archive (*.zip)")[0])
         if selected:
-            self.index_source(selected)
+            self.index_source(Path(selected))
+
+    def browser_download(self):
+        if not QDesktopServices.openUrl(QUrl(ARCHIVE_URL)):
+            QMessageBox.warning(self, "Source Trail", "Could not open the default browser.")
+
+    def busy(self, state):
+        self.building = state
+        for button in self.open_buttons:
+            button.setEnabled(not state)
 
     def download_source(self):
-        target = filedialog.asksaveasfilename(title="Save Portal source ZIP", initialfile="portal-2-source.zip",
-                                              defaultextension=".zip", filetypes=[("ZIP archive", "*.zip")])
-        if not target:
+        selected, _ = QFileDialog.getSaveFileName(
+            self, "Save Portal source ZIP", "portal-2-source.zip", "ZIP archive (*.zip)")
+        if not selected:
             return
-        target = Path(target)
+        target = Path(selected)
+        if target.suffix.lower() != ".zip":
+            target = target.with_name(target.name + ".zip")
         if target.exists():
-            messagebox.showerror("Choose another file", "Choose a new filename to preserve the existing file.")
+            QMessageBox.warning(self, "Choose another file", "Choose a new filename to preserve the existing file.")
             return
         self.cancel_download.clear()
-        self.building = True
-        for button in self.open_buttons:
-            button.configure(state="disabled")
-        self.cancel_button.configure(state="normal")
-        self.status.set("Connecting to GitHub…")
+        self.busy(True)
+        self.cancel_button.show()
+        self.download_bar.setRange(0, 0)
+        self.download_bar.show()
+        self.status.setText("Connecting to GitHub…")
 
         def download():
             with TemporaryDirectory(dir=target.parent) as directory:
                 candidate = Path(directory, "download.zip")
                 with open_source_archive() as response, candidate.open("wb") as output:
-                    total = response.headers.get("Content-Length")
-                    total = int(total) if total and total.isdigit() else None
+                    header = response.headers.get("Content-Length")
+                    total = int(header) if header and header.isdigit() else None
                     size = 0
                     while True:
                         if self.cancel_download.is_set():
@@ -170,31 +243,28 @@ class Workbench:
                         self.events.put(("download progress", None, (size, total)))
                 if total is not None and size != total:
                     raise ValueError("Download ended before all bytes arrived.")
-                import zipfile
+                if self.cancel_download.is_set():
+                    raise ValueError("Download cancelled.")
                 if not zipfile.is_zipfile(candidate):
                     raise ValueError("Downloaded file is not a valid ZIP archive.")
-                import os
                 os.link(candidate, target)
             return target
 
         self.submit("download", download)
 
     def index_source(self, source):
-        name = Path(source).name
         database = Path(self.directory, f"{uuid4().hex}.sqlite")
-        self.building = True
-        for button in self.open_buttons:
-            button.configure(state="disabled")
-        self.status.set(f"Indexing {name}…")
+        self.busy(True)
+        self.status.setText(f"Indexing {source.name}…")
 
         def index():
-            create_index(source, database, lambda count: self.events.put(("progress", None, count)))
+            create_index(source, database, lambda count: self.events.put(("index progress", None, count)))
             return database
 
         self.submit("index", index)
 
     def open_index(self):
-        selected = filedialog.askopenfilename(filetypes=[("SQLite index", "*.sqlite *.db"), ("All files", "*")])
+        selected, _ = QFileDialog.getOpenFileName(self, "Open saved index", filter="SQLite index (*.sqlite *.db)")
         if selected:
             self.load_index(Path(selected))
 
@@ -203,32 +273,27 @@ class Workbench:
             with closing(connect(database)) as db:
                 metadata = dict(db.execute("SELECT key, value FROM metadata"))
         except (ValueError, sqlite3.Error, OSError) as error:
-            messagebox.showerror("Could not open index", str(error))
+            QMessageBox.warning(self, "Could not open index", str(error))
             return
-        self.table.delete(*self.table.get_children())
+        self.table.setRowCount(0)
         self.rows = []
-        self.set_preview("")
+        self.preview.clear()
         self.database = database
-        skipped = ", ".join(f"{metadata[key]} {label}" for key, label in (
-            ("other_types", "other file types"), ("oversize", "oversize"),
-            ("unreadable", "unreadable"), ("binary", "binary"), ("duplicate_paths", "duplicate paths"),
-        ) if key in metadata)
-        self.inventory.set(
-            f'{Path(metadata.get("input", database)).name} · {metadata.get("indexed_files", 0)} source files'
-            f' · {metadata.get("comments", 0)} comments' + (f" · Skipped {skipped}" if skipped else "")
+        self.inventory.setText(
+            f'{Path(metadata.get("input", database)).name}  ·  {metadata.get("indexed_files", 0)} source files'
+            f'  ·  {metadata.get("comments", 0)} comments'
         )
-        self.export_button.configure(state="normal")
-        self.save_index_button.configure(state="normal")
+        self.save_index_action.setEnabled(True)
+        self.export_action.setEnabled(True)
         self.schedule()
 
     def save_index(self):
-        selected = filedialog.asksaveasfilename(defaultextension=".sqlite", filetypes=[("SQLite index", "*.sqlite")])
+        selected, _ = QFileDialog.getSaveFileName(self, "Save index", "source-trail.sqlite", "SQLite index (*.sqlite)")
         if not selected:
             return
-        target = Path(selected)
-        source = self.database
+        target, source = Path(selected), self.database
         if target.resolve() == source.resolve():
-            messagebox.showerror("Could not save index", "Choose a different path from the open index.")
+            QMessageBox.warning(self, "Could not save index", "Choose a different path from the open index.")
             return
 
         def copy_index():
@@ -241,57 +306,60 @@ class Workbench:
         self.submit("save index", copy_index)
 
     def search_selected(self):
-        try:
-            value = self.preview.get("sel.first", "sel.last").strip()
-        except tk.TclError:
-            self.status.set("Select text in the source preview first.")
-            return
+        value = self.preview.textCursor().selectedText().strip()
         if value:
-            self.mode.set("Source")
-            self.query.set(value)
+            self.preset(value.replace("\u2029", " "))
+        else:
+            self.status.setText("Select text in the source preview first.")
+
+    def selected(self):
+        position = self.table.currentRow()
+        if self.table.selectedItems() and 0 <= position < len(self.rows):
+            return self.rows[position]
+        return None
 
     def filter_file(self):
-        selected = self.table.selection()
-        if not selected:
-            self.status.set("Select a result first.")
-            return
-        self.path.set(self.rows[int(selected[0])]["path"])
+        row = self.selected()
+        if row:
+            self.path.setText(row["path"])
+        else:
+            self.status.setText("Select a result first.")
 
-    def clear_filters(self):
-        self.query.set("")
-        self.path.set("")
+    def comments(self, term):
+        self.mode.setCurrentText("Comments")
+        self.match_case.setChecked(False)
+        self.query.setText(term)
+        if self.database is None:
+            self.status.setText("Open a folder, ZIP, or index to browse its comments.")
 
     def preset(self, term):
-        self.mode.set("Source")
-        self.query.set(term)
+        self.mode.setCurrentText("Source")
+        self.query.setText(term)
 
     def filters(self):
-        return (self.mode.get(), self.query.get().strip(), self.path.get().strip(),
-                self.docs.get(), self.match_case.get())
+        return (self.mode.currentText(), self.query.text().strip(), self.path.text().strip(),
+                self.docs.isChecked(), self.match_case.isChecked())
 
     def schedule(self, *_):
         self.offset = 0
         self.generation += 1
-        if self.pending:
-            self.root.after_cancel(self.pending)
-        self.pending = self.root.after(200, self.refresh)
+        self.search_timer.start()
 
     def page(self, direction):
         self.offset = max(0, self.offset + direction * PAGE_SIZE)
         self.refresh()
 
     def refresh(self):
-        self.pending = None
         if self.database is None:
             return
         self.generation += 1
         if self.pending_future is not None:
             self.pending_future.cancel()
         generation, database, filters, offset = self.generation, self.database, self.filters(), self.offset
-        self.previous.configure(state="disabled")
-        self.next.configure(state="disabled")
+        self.previous.setEnabled(False)
+        self.next.setEnabled(False)
         if not self.building:
-            self.status.set("Searching…")
+            self.status.setText("Searching…")
 
         def run():
             with closing(connect(database)) as db:
@@ -300,46 +368,61 @@ class Workbench:
         self.submit("search", run, generation)
 
     def render(self, rows):
+        self.table.clearSelection()
         self.rows = rows[:PAGE_SIZE]
-        self.table.delete(*self.table.get_children())
-        self.set_preview("")
+        self.table.setRowCount(len(self.rows))
         for number, row in enumerate(self.rows):
-            snippet = row["text"].split("\n", 1)[0][:400]
-            self.table.insert("", "end", iid=str(number), values=(
-                row["path"], row["line"] or "", row["kind"], snippet
-            ))
-        self.previous.configure(state="normal" if self.offset else "disabled")
-        self.next.configure(state="normal" if len(rows) > PAGE_SIZE else "disabled")
+            values = (row["path"], row["line"] or "", row["kind"], row["text"].split("\n", 1)[0][:400])
+            for column, value in enumerate(values):
+                self.table.setItem(number, column, QTableWidgetItem(str(value)))
+        self.previous.setEnabled(bool(self.offset))
+        self.next.setEnabled(len(rows) > PAGE_SIZE)
+        if rows:
+            self.table.selectRow(0)
         if not self.building:
-            if rows:
-                self.status.set(f"Showing {self.offset + 1:,}–{self.offset + len(self.rows):,}")
-            else:
-                self.status.set("Enter a term to search source." if self.mode.get() == "Source" and
-                                not self.query.get().strip() else "No matches.")
+            self.status.setText(
+                f"Showing {self.offset + 1:,}–{self.offset + len(self.rows):,}" if rows else
+                "Enter a term to search source." if self.mode.currentText() == "Source" and not self.query.text().strip()
+                else "No matches."
+            )
 
-    def set_preview(self, text):
-        self.preview.configure(state="normal")
-        self.preview.delete("1.0", "end")
-        self.preview.insert("1.0", text)
-        self.preview.configure(state="disabled")
-
-    def show_context(self, _):
-        selected = self.table.selection()
-        if selected:
-            row = self.rows[int(selected[0])]
+    def show_context(self):
+        row = self.selected()
+        self.browser_button.setEnabled(row is not None)
+        if not row:
+            self.location.setText("Source context")
+            self.preview.clear()
+            return
+        try:
             with closing(connect(self.database)) as db:
-                excerpt = context(db, row["path"], row["line"])
-            self.set_preview(f'{row["path"]}:{row["line"] or 1}\n\n{row["text"]}\n\n{excerpt}')
+                excerpt = context(db, row["path"], row["line"] or 1)
+        except (sqlite3.Error, OSError) as error:
+            self.preview.setPlainText(str(error))
+            return
+        self.location.setText(f'{row["path"]}:{row["line"] or 1}')
+        self.preview.setPlainText(excerpt)
+
+    def open_result(self, *_):
+        row = self.selected()
+        if not row:
+            return
+        try:
+            with closing(connect(self.database)) as db:
+                excerpt = context(db, row["path"], row["line"] or 1, radius=20)
+            uri = write_preview(self.directory, row, excerpt)
+            if not QDesktopServices.openUrl(QUrl(uri)):
+                raise OSError("Could not open your default browser.")
+        except (OSError, sqlite3.Error) as error:
+            QMessageBox.warning(self, "Source Trail", str(error))
 
     def save(self):
-        target = filedialog.asksaveasfilename(defaultextension=".csv",
-                                             filetypes=[("CSV", "*.csv"), ("JSON Lines", "*.jsonl")])
-        if not target:
+        selected, _ = QFileDialog.getSaveFileName(
+            self, "Export matches", "source-trail.csv", "CSV (*.csv);;JSON Lines (*.jsonl)")
+        if not selected:
             return
-        target = Path(target)
-        database, filters = self.database, self.filters()
+        target, database, filters = Path(selected), self.database, self.filters()
         if target.resolve() == database.resolve():
-            messagebox.showerror("Could not export", "Choose a path other than the open index.")
+            QMessageBox.warning(self, "Could not export", "Choose a path other than the open index.")
             return
 
         def write():
@@ -355,31 +438,35 @@ class Workbench:
     def poll(self):
         while True:
             try:
-                kind, generation, future = self.events.get_nowait()
+                kind, generation, value = self.events.get_nowait()
             except Empty:
-                break
-            if kind == "progress":
-                self.status.set(f"Indexed {future:,} files…")
+                return
+            if kind == "index progress":
+                self.status.setText(f"Indexed {value:,} files…")
                 continue
             if kind == "download progress":
-                size, total = future
-                progress = f"Downloading {size / 1024**2:.0f} MiB"
+                size, total = value
+                progress = f"Downloaded {size / 1024**2:,.0f} MiB"
                 if total:
-                    progress += f" of {total / 1024**2:.0f} MiB"
-                self.status.set(progress + "…")
+                    percent = min(100, size * 100 // total)
+                    self.download_bar.setRange(0, 100)
+                    self.download_bar.setValue(percent)
+                    progress += f" of {total / 1024**2:,.0f} MiB"
+                self.status.setText(progress)
                 continue
             if kind == "search" and generation != self.generation:
                 continue
             if kind in ("index", "download"):
-                self.building = False
-                for button in self.open_buttons:
-                    button.configure(state="normal")
-                self.cancel_button.configure(state="disabled")
+                self.busy(False)
+                self.cancel_button.hide()
+                self.download_bar.hide()
             try:
-                result = future.result()
+                result = value.result()
             except Exception as error:
-                self.status.set(f"{kind.title()} failed")
-                messagebox.showerror("Source Trail", str(error))
+                cancelled = kind == "download" and self.cancel_download.is_set()
+                self.status.setText("Download cancelled." if cancelled else f"{kind.title()} failed.")
+                if not cancelled:
+                    QMessageBox.warning(self, "Source Trail", str(error))
                 continue
             if kind == "index":
                 self.load_index(result)
@@ -388,12 +475,17 @@ class Workbench:
             elif kind == "search":
                 self.render(result)
             else:
-                self.status.set(f"Exported {result}")
-        self.root.after(50, self.poll)
+                label = "Saved index to" if kind == "save index" else "Exported"
+                self.status.setText(f"{label} {result}")
+
+    def closeEvent(self, event):
+        self.cancel_download.set()
+        super().closeEvent(event)
 
 
 def launch():
-    root = tk.Tk()
+    app = QApplication([])
     with TemporaryDirectory(prefix="source-trail-") as directory, ThreadPoolExecutor(max_workers=2) as pool:
-        Workbench(root, directory, pool)
-        root.mainloop()
+        window = Workbench(directory, pool)
+        window.show()
+        app.exec()
