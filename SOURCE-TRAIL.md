@@ -1,7 +1,7 @@
 # Source Trail
 
 Source Trail searches a ZIP, folder, or saved index without executing the indexed code.
-Download the Linux or Windows ZIP from [GitHub releases](https://github.com/flyboy-byte/portal-2/releases/latest), extract the entire archive, and run SourceTrail.
+Download the Linux or Windows ZIP from [GitHub releases](https://github.com/flyboy-byte/portal-2/releases/latest), extract the entire archive, and run SourceTrail. On Linux, use `unzip` or an archive manager that preserves symbolic links. Keep the GUI and MCP folders together; the Linux builds share runtime files.
 
 ## Start browsing
 
