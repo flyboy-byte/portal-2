@@ -49,7 +49,7 @@ jobs:
           exe=SourceTrail-MCP
           if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
           python mcp_smoke.py --bin "$PWD/dist/SourceTrail/MCP/$exe"
-      - name: Verify comment browsing, browser preview, and progress
+      - name: Verify comment browsing, source-file handoff, and progress
         env:
           QT_QPA_PLATFORM: offscreen
         run: python desktop_smoke.py
@@ -107,16 +107,14 @@ jobs:
           done
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: source-trail-v0.1.2
+          tag_name: source-trail-v0.1.3
           target_commitish: ${{ github.sha }}
-          name: Source Trail 0.1.2
+          name: Source Trail 0.1.3
           body: |
-            - Replace the old Tkinter window with a Qt desktop interface.
-            - Browse comments with one-click presets and open a match in your default browser.
-            - Download in your browser or see transfer progress inside the app.
-            - Connect a local MCP client to one saved index for read-only search and context.
-            - New builds are available for Linux and Windows. The previous macOS build stays on the 0.1.1 release.
+            - Open the whole source file in your default app instead of an HTML excerpt.
+            - Use the actual file when browsing an open folder, or a local copy for ZIPs and saved indexes.
+            - Browser downloads and local MCP are unchanged.
 
-            Extract the complete ZIP and run SourceTrail. See SOURCE-TRAIL.md in the package for MCP setup.
+            Extract the full Linux or Windows ZIP before running SourceTrail.
           files: packages/*.zip
           fail_on_unmatched_files: true
